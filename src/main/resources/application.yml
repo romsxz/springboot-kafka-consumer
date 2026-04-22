@@ -1,0 +1,165 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: springboot-kafka-consumer
+
+  # ============================================================
+  # H2 IN-MEMORY DATABASE (No external DB needed for demo)
+  # H2 Console: http://localhost:8081/h2-console
+  # JDBC URL: jdbc:h2:mem:consumerdb | User: sa | Password: password
+  # ============================================================
+  datasource:
+    url: jdbc:h2:mem:consumerdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: password
+
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+      settings:
+        web-allow-others: false
+
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: create-drop
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+  # ============================================================
+  # APACHE KAFKA CONSUMER CONFIGURATION
+  # Industry-standard settings for reliability & idempotency
+  # ============================================================
+  kafka:
+    bootstrap-servers: localhost:9092
+
+    # ---- CONSUMER SETTINGS ----
+    consumer:
+      group-id: order-consumer-group
+      # earliest: read from beginning of topic (catch up on missed messages)
+      # latest: only new messages (use for real-time processing)
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
+      # CRITICAL: Disable auto-commit — we use MANUAL acknowledgment for
+      # at-least-once delivery guarantee. The offset is committed only AFTER
+      # successful processing, preventing message loss on consumer crash.
+      enable-auto-commit: false
+      properties:
+        # Trust all packages for deserialization (restrict to specific packages in production)
+        spring.json.trusted.packages: "com.example.kafkaconsumer.*,com.example.kafkaproducer.*"
+        # Default type when no type header is present (producer disables type headers)
+        spring.json.value.default.type: com.example.kafkaconsumer.event.OrderEvent
+        # Do not use type info headers since producer disabled them
+        spring.json.use.type.headers: false
+        # Controls how many records are returned in a single poll() call.
+        # Lower values = lower latency; higher values = better throughput.
+        max.poll.records: 100
+        # Consumer health check intervals
+        session.timeout.ms: 30000
+        heartbeat.interval.ms: 10000
+        # Max time between poll() calls before consumer is considered dead
+        max.poll.interval.ms: 300000
+
+    # ---- LISTENER CONTAINER SETTINGS ----
+    listener:
+      # MANUAL_IMMEDIATE: Offset committed immediately when ack.acknowledge() is called
+      # This is the safest mode — prevents message loss on consumer crash
+      ack-mode: MANUAL_IMMEDIATE
+      # Number of concurrent consumer threads (should not exceed partition count)
+      concurrency: 3
+      # How long to block waiting for new messages
+      poll-timeout: 3000
+      # Log container lifecycle events
+      log-container-config: true
+      # Observe the consumer for metrics
+      observation-enabled: true
+
+    # ---- PRODUCER SETTINGS (used by DeadLetterPublishingRecoverer for DLQ) ----
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        spring.json.add.type.headers: false
+
+  # ---- JACKSON (JSON serialization settings) ----
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+    default-property-inclusion: non_null
+
+# ============================================================
+# APPLICATION-SPECIFIC KAFKA TOPIC CONFIGURATION
+# These must match the topics used by the Kafka Producer service
+# ============================================================
+app:
+  kafka:
+    topics:
+      # Main aggregated topic — ALL order lifecycle events
+      order-events: order-events
+      # Specific event topics (subscribe selectively)
+      order-created: order.created
+      order-updated: order.updated
+      order-cancelled: order.cancelled
+      # Dead Letter Topic — failed messages after max retries
+      # Spring Kafka naming convention: {original-topic}.DLT
+      dead-letter: order-events.DLT
+    consumer:
+      # Max retry attempts before sending to DLQ
+      max-retries: 3
+      # Initial backoff interval in milliseconds
+      initial-backoff-ms: 1000
+      # Backoff multiplier for exponential backoff
+      backoff-multiplier: 2.0
+      # Maximum backoff interval in milliseconds
+      max-backoff-ms: 10000
+
+# ============================================================
+# SWAGGER UI / OpenAPI 3
+# Swagger UI:  http://localhost:8081/swagger-ui.html
+# API Docs:    http://localhost:8081/api-docs
+# ============================================================
+springdoc:
+  api-docs:
+    path: /api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+    tags-sorter: alpha
+    display-request-duration: true
+    try-it-out-enabled: true
+
+# ============================================================
+# ACTUATOR (Health & Monitoring)
+# Health: http://localhost:8081/actuator/health
+# ============================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
+
+# ============================================================
+# LOGGING
+# ============================================================
+logging:
+  level:
+    com.example.kafkaconsumer: DEBUG
+    org.springframework.kafka: INFO
+    org.apache.kafka.clients.consumer: WARN
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger{36} - %msg%n"
